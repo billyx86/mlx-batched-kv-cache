@@ -120,11 +120,12 @@ Main model class. See `model.py` for architecture details.
 Build `(1, 1, T, T)` and `(1, 1, T, T + past_len)` attention masks
 respectively (see `model.py`); the latter exists for chunked prefill.
 
-### `load_model(model_path)`
+### `load_model(model_path, verbose=False)`
 
-Loads MLX model, tokenizer, and config. Weight keys with a leading
-`model.` prefix (HF-style checkpoints) are normalized automatically;
-inner occurrences of `model.` in a key are preserved.
+Loads MLX model, tokenizer, and config. Silent by default; pass `verbose=True`
+(or `--verbose` on the CLI) to print loading progress and timing details. Weight
+keys with a leading `model.` prefix (HF-style checkpoints) are normalized
+automatically; inner occurrences of `model.` in a key are preserved.
 
 Accepts either layout:
 

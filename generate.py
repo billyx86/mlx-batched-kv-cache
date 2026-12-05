@@ -31,17 +31,23 @@ def normalize_weight_keys(weights: Dict[str, mx.array]) -> Dict[str, mx.array]:
     """
     return {k.removeprefix("model."): v for k, v in weights.items()}
 
-def load_model(model_path: str) -> Tuple[Transformer, AutoTokenizer, Dict]:
+def load_model(
+    model_path: str,
+    verbose: bool = False,
+) -> Tuple[Transformer, AutoTokenizer, Dict]:
     """
     Loads the MLX model, tokenizer, and configuration from a specified path.
 
     Args:
         model_path (str): Path to the directory containing model weights, config, and tokenizer.
+        verbose (bool): If True, print loading progress and timing output
+            to stdout. Defaults to False (silent; issue #26).
 
     Returns:
         Tuple[Transformer, AutoTokenizer, Dict]: Loaded model, tokenizer, and config.
     """
-    print(f"Loading model from {model_path}...")
+    if verbose:
+        print(f"Loading model from {model_path}...")
     start_load = time.time()
 
     config_path = os.path.join(model_path, "config.json")
@@ -50,7 +56,7 @@ def load_model(model_path: str) -> Tuple[Transformer, AutoTokenizer, Dict]:
     if not os.path.exists(config_path):
         raise FileNotFoundError(f"Config file not found at {config_path}")
     if not os.path.isdir(tokenizer_path):
-         raise FileNotFoundError(f"Tokenizer path not found at {tokenizer_path}")
+        raise FileNotFoundError(f"Tokenizer path not found at {tokenizer_path}")
 
     # Resolve the weight file(s): the single-file fast path, or the sharded
     # weights.safetensors.index.json + parts layout (issue #17). Resolving
@@ -62,7 +68,8 @@ def load_model(model_path: str) -> Tuple[Transformer, AutoTokenizer, Dict]:
     try:
         with open(config_path, "r") as f:
             config = json.load(f)
-        print("Configuration loaded.")
+        if verbose:
+            print("Configuration loaded.")
     except json.JSONDecodeError:
         raise ValueError(f"Error decoding JSON from {config_path}")
     except Exception as e:
@@ -71,39 +78,46 @@ def load_model(model_path: str) -> Tuple[Transformer, AutoTokenizer, Dict]:
     # Load tokenizer
     try:
         tokenizer = AutoTokenizer.from_pretrained(tokenizer_path)
-        print("Tokenizer loaded.")
+        if verbose:
+            print("Tokenizer loaded.")
     except Exception as e:
         raise RuntimeError(f"Error loading tokenizer: {e}")
 
     # Instantiate the model using the loaded config
     try:
         model = Transformer(config=config)
-        print("Model structure initialized.")
+        if verbose:
+            print("Model structure initialized.")
     except Exception as e:
         raise RuntimeError(f"Error initializing model structure: {e}")
 
     # Load weights (single file or merged shards), handling potential 'model.' prefix
     try:
-        if len(weights_paths) > 1:
-            print(
-                f"Loading {len(weights_paths)} weight shards from {model_path}..."
-            )
-        else:
-            print(f"Loading weights from {weights_paths[0]}...")
+        if verbose:
+            if len(weights_paths) > 1:
+                print(
+                    f"Loading {len(weights_paths)} weight shards from {model_path}..."
+                )
+            else:
+                print(f"Loading weights from {weights_paths[0]}...")
         weights = load_weights(weights_paths)
 
         # Remove a leading 'model.' prefix if present (see
         # normalize_weight_keys for why only the leading one).
         weights = normalize_weight_keys(weights)
 
-        model.update(weights) # Use update with the processed dictionary
+        model.update(weights)  # Use update with the processed dictionary
         # model.load_weights(weights_path) # Original call replaced
-        print("Weights loaded and applied.")
+        if verbose:
+            print("Weights loaded and applied.")
 
     except Exception as e:
-        print(f"Error loading weights from {weights_paths}: {e}")
-        print("Ensure the model structure in model.py matches the weight names/shapes in the file (after potential prefix removal).")
-        raise RuntimeError("Weight loading failed.")
+        if verbose:
+            print(f"Error loading weights from {weights_paths}: {e}")
+            print(
+                "Ensure the model structure in model.py matches the weight names/shapes in the file (after potential prefix removal)."
+            )
+        raise RuntimeError(f"Weight loading failed: {e}") from e
 
     # Ensure weights are loaded before proceeding
     mx.eval(model.parameters())
@@ -111,10 +125,12 @@ def load_model(model_path: str) -> Tuple[Transformer, AutoTokenizer, Dict]:
     # Ensure tokenizer has pad token if needed later (though not used in batch_size=1)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-        print("Set tokenizer pad_token to eos_token.")
+        if verbose:
+            print("Set tokenizer pad_token to eos_token.")
 
-    load_time = time.time() - start_load
-    print(f"Model, tokenizer, and weights loaded in {load_time:.2f}s")
+    if verbose:
+        load_time = time.time() - start_load
+        print(f"Model, tokenizer, and weights loaded in {load_time:.2f}s")
 
     return model, tokenizer, config
 
@@ -268,14 +284,14 @@ if __name__ == "__main__":
     parser.add_argument("--max-tokens", type=int, default=100, help="Maximum number of new tokens to generate.")
     parser.add_argument("--temp", type=float, default=0.0, help="Sampling temperature (0.0 for greedy).")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
-    parser.add_argument("--verbose", action="store_true", help="Print per-step timing info.")
+    parser.add_argument("--verbose", action="store_true", help="Print model-loading and per-step timing info.")
 
     args = parser.parse_args()
 
     mx.random.seed(args.seed)
 
     try:
-        model, tokenizer, config = load_model(args.model_path)
+        model, tokenizer, config = load_model(args.model_path, verbose=args.verbose)
     except Exception as e:
         print(f"Error loading model: {e}")
         sys.exit(1)
