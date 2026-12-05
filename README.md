@@ -87,8 +87,39 @@ CI runs three jobs: `test` on macOS ARM / Metal, `test-linux` on Ubuntu CPU, and
 
 The suite covers the causal mask (plain and chunked-prefill variants),
 GQA broadcast vs. repeat reference, KV-cache equivalence with a full
-forward pass, weight-key normalization, and the prefill→decode token
-extraction — without needing a downloaded model.
+forward pass, weight-key normalization, prefill→decode token
+extraction, and a structural smoke test for `benchmark.py` — without
+needing a downloaded model.
+
+## Benchmark
+
+`benchmark.py` measures batched prefill throughput on a tiny synthetic 2-layer,
+4-bit quantized `Transformer` (no downloaded checkpoint required):
+
+```bash
+# Human-readable table (batch sizes 1, 2, 4, 8; seq_len=32)
+python benchmark.py
+
+# Machine-readable JSON (includes generated_at ISO timestamp, config, and results)
+python benchmark.py --json
+```
+
+You can also invoke it programmatically:
+
+```python
+from benchmark import DEFAULT_CONFIG, run_benchmark
+
+results = run_benchmark(DEFAULT_CONFIG, batch_sizes=[1, 2, 4, 8], seq_len=32)
+# [{"batch_size": 1, "seconds": ..., "tokens_per_sec": ...}, ...]
+```
+
+Each row reports wall-clock prefill time (`seconds`) for a `(batch_size, seq_len)`
+forward pass and the corresponding throughput (`tokens_per_sec = batch_size * seq_len / seconds`).
+
+> **Note:** Throughput numbers depend heavily on hardware and MLX backend
+> (Apple Silicon Metal vs. Linux CPU) and are **not** a performance gate. CI
+> runs only a structural smoke test (`tests/test_benchmark.py`) to verify that
+> the benchmark remains importable and produces well-formed output.
 
 ## API Reference
 
