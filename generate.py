@@ -4,7 +4,7 @@ import argparse
 import os
 import sys
 import json
-from typing import Tuple, Dict, Generator
+from typing import Tuple, Dict, Generator, List, Optional, Sequence
 from transformers import AutoTokenizer
 from model import Transformer
 from weights import load_weights, resolve_weights_paths
@@ -277,38 +277,175 @@ def generate_stream(
         if loop_time > 0 and total_gen_tokens > 0:
             print(f"Average tokens per second: {total_gen_tokens / loop_time:.2f} tokens/sec")
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Generate text using a pre-trained MLX model with KV caching.")
-    parser.add_argument("--model-path", type=str, required=True, help="Path to the directory containing MLX model weights, config, and tokenizer.")
-    parser.add_argument("--prompt", type=str, required=True, help="Input prompt for text generation.")    
-    parser.add_argument("--max-tokens", type=int, default=100, help="Maximum number of new tokens to generate.")
-    parser.add_argument("--temp", type=float, default=0.0, help="Sampling temperature (0.0 for greedy).")
-    parser.add_argument("--seed", type=int, default=42, help="Random seed.")
-    parser.add_argument("--verbose", action="store_true", help="Print model-loading and per-step timing info.")
 
-    args = parser.parse_args()
+def batched_generate(
+    model: Transformer,
+    tokenizer: AutoTokenizer,
+    prompts: List[str],
+    max_new_tokens: int,
+    temperature: float = 0.0,
+    verbose: bool = False,
+) -> List[str]:
+    """
+    Generates text for a batch of prompts using independent per-row KV caches.
+
+    Each prompt is decoded through :func:`generate_stream`, so KV caches are
+    allocated per row and never shared across rows (issue #27). Blank or
+    whitespace-only entries in ``prompts`` are dropped; if no non-empty
+    prompts remain, ``ValueError`` is raised.
+
+    Args:
+        model (Transformer): The loaded Transformer model instance.
+        tokenizer (AutoTokenizer): The loaded tokenizer.
+        prompts (List[str]): Non-empty list of prompt strings.
+        max_new_tokens (int): Maximum number of new tokens to generate per row.
+        temperature (float): Sampling temperature (0.0 for greedy).
+        verbose (bool): If True, print per-row progress via ``generate_stream``.
+            Defaults to False.
+
+    Returns:
+        List[str]: Generated text for each non-empty prompt, in input order.
+    """
+    if isinstance(prompts, (str, bytes)) or not isinstance(prompts, (list, tuple)):
+        raise ValueError("prompts must be a non-empty list of strings.")
+
+    for idx, prompt in enumerate(prompts):
+        if not isinstance(prompt, str):
+            raise ValueError(
+                f"prompts[{idx}] must be a string, got {type(prompt).__name__}."
+            )
+
+    cleaned_prompts = [p for p in prompts if p.strip()]
+    if not cleaned_prompts:
+        raise ValueError("prompts must contain at least one non-empty string.")
+
+    if temperature < 0.0:
+        raise ValueError(f"temperature must be >= 0.0, got {temperature}")
+
+    outputs: List[str] = []
+    for prompt in cleaned_prompts:
+        text = "".join(
+            generate_stream(
+                model=model,
+                tokenizer=tokenizer,
+                prompt=prompt,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                verbose=verbose,
+            )
+        )
+        outputs.append(text)
+
+    return outputs
+
+
+def load_prompts_file(path: str) -> List[str]:
+    """Read prompts from a UTF-8 file (stripping BOM), one per line, ignoring blanks."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        prompts = [line.strip() for line in f if line.strip()]
+    if not prompts:
+        raise ValueError(f"No non-empty prompts found in {path}")
+    return prompts
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Generate text using a pre-trained MLX model with KV caching."
+    )
+    parser.add_argument(
+        "--model-path",
+        type=str,
+        required=True,
+        help="Path to the directory containing MLX model weights, config, and tokenizer.",
+    )
+    prompt_group = parser.add_mutually_exclusive_group(required=True)
+    prompt_group.add_argument(
+        "--prompt",
+        type=str,
+        help="Input prompt for text generation.",
+    )
+    prompt_group.add_argument(
+        "--batch",
+        type=str,
+        metavar="FILE",
+        help="Path to a UTF-8 file of prompts (one per line, blank lines ignored).",
+    )
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=100,
+        help="Maximum number of new tokens to generate.",
+    )
+    parser.add_argument(
+        "--temp",
+        type=float,
+        default=0.0,
+        help="Sampling temperature (0.0 for greedy).",
+    )
+    parser.add_argument("--seed", type=int, default=42, help="Random seed.")
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print model-loading and per-step timing info.",
+    )
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
 
     mx.random.seed(args.seed)
 
+    if args.batch is not None:
+        try:
+            prompts = load_prompts_file(args.batch)
+        except Exception as e:
+            print(f"Error reading batch file: {e}", file=sys.stderr)
+            sys.exit(1)
+
     try:
-        model, tokenizer, config = load_model(args.model_path, verbose=args.verbose)
+        model, tokenizer, _config = load_model(args.model_path, verbose=args.verbose)
     except Exception as e:
         print(f"Error loading model: {e}")
         sys.exit(1)
-    
-    print((f"\nPrompt: {args.prompt}"))
+
+    if args.batch is not None:
+        results: List[str] = []
+        for idx, prompt in enumerate(prompts, start=1):
+            print(f"--- {idx}: {prompt} ---")
+            try:
+                text = batched_generate(
+                    model=model,
+                    tokenizer=tokenizer,
+                    prompts=[prompt],
+                    max_new_tokens=args.max_tokens,
+                    temperature=args.temp,
+                    verbose=args.verbose,
+                )[0]
+                results.append(text)
+                print(text)
+            except Exception as e:
+                print(f"Error generating prompt {idx}: {e}", file=sys.stderr)
+                results.append("")
+                print("(error)")
+        return
+
+    print(f"\nPrompt: {args.prompt}")
 
     print("\nGeneration")
-    full_response = ""
     for text_delta in generate_stream(
-            model=model,
-            tokenizer=tokenizer,
-            prompt=args.prompt,
-            max_new_tokens=args.max_tokens,
-            temperature=args.temp,
-            verbose=args.verbose
+        model=model,
+        tokenizer=tokenizer,
+        prompt=args.prompt,
+        max_new_tokens=args.max_tokens,
+        temperature=args.temp,
+        verbose=args.verbose,
     ):
         print(text_delta, end="", flush=True)
-        full_response += text_delta
 
     print("\n\nGeneration complete.")
+
+
+if __name__ == "__main__":
+    main()

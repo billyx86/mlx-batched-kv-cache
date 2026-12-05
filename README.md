@@ -11,7 +11,7 @@ This project implements a transformer model with batched key-value caching for e
 - Batched KV cache for efficient generation
 - Quantized linear layers via `mlx.nn.QuantizedLinear`
 - RoPE positional embeddings
-- Streaming text generation with `generate_stream`
+- Streaming text generation with `generate_stream` and multi-prompt generation with `batched_generate` / `--batch`
 - Support for Mistral-compatible models
 
 ## Requirements
@@ -47,11 +47,16 @@ for text_delta in generate_stream(model, tokenizer, prompt, max_new_tokens=100):
     print(text_delta, end="", flush=True)
 ```
 
-Command line:
+Command line (single prompt or batch file):
 
 ```bash
 python generate.py --model-path ./models/Mistral-7B-Instruct-v0.2-mlx \
   --prompt "Explain batched KV caching" \
+  --max-tokens 200
+
+# Batch mode: UTF-8 file (BOM stripped), one prompt per line, blank lines ignored
+python generate.py --model-path ./models/Mistral-7B-Instruct-v0.2-mlx \
+  --batch prompts.txt \
   --max-tokens 200
 ```
 
@@ -177,9 +182,22 @@ Yields text deltas token by token. `temperature == 0` is greedy; a value
 above 0 samples from `softmax(logits / temperature)`, so a fixed `--seed`
 reproduces the whole sequence.
 
+### `batched_generate(model, tokenizer, prompts, max_new_tokens, temperature=0.0, verbose=False)`
+
+Generates a `List[str]` of completions for a non-empty list of prompt strings.
+Blank or whitespace-only entries are dropped; an empty list (or all-blank list)
+raises `ValueError`. Each prompt runs through `generate_stream` with its own
+per-row KV cache so rows never share or contaminate cache state.
+
+From the CLI, pass `--batch <file>` instead of `--prompt` (exactly one of
+`--prompt` or `--batch` is required). The batch file is read as UTF-8 with any
+leading BOM stripped, one prompt per line with blank lines ignored. Each result
+is printed under a `--- N: <prompt> ---` header; per-row errors are logged to
+stderr and printed as `(error)` without aborting the rest of the batch.
+
 ## Limitations
 
-- The forward pass and KV cache are batched (`(B, T)` in, per-layer `(B, num_kv_heads, T, head_dim)` caches), but `generate_stream` is single-prompt only; there is no batched generation wrapper yet
+- **Batched decode vs. shared-batched prefill:** `batched_generate` (and CLI `--batch`) currently loops the single-prompt `generate_stream` per row. This guarantees correctness and independent per-row KV caches, but gives no shared-batched-prefill performance win. Shared-batched prefill with per-row left-padding masks and per-row RoPE offsets is the research goal and is not yet implemented (even though `Transformer.__call__` and its KV cache already support `(B, T)` inputs).
 - Requires MLX-compatible models
 
 ## License
