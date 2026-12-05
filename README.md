@@ -11,7 +11,7 @@ This project implements a transformer model with batched key-value caching for e
 - Batched KV cache for efficient generation
 - Quantized linear layers via `mlx.nn.QuantizedLinear`
 - RoPE positional embeddings
-- Streaming text generation with `generate_stream`
+- Streaming text generation with `generate_stream` and multi-prompt generation with `batched_generate` / `--batch`
 - Support for Mistral-compatible models
 
 ## Requirements
@@ -47,11 +47,16 @@ for text_delta in generate_stream(model, tokenizer, prompt, max_new_tokens=100):
     print(text_delta, end="", flush=True)
 ```
 
-Command line:
+Command line (single prompt or batch file):
 
 ```bash
 python generate.py --model-path ./models/Mistral-7B-Instruct-v0.2-mlx \
   --prompt "Explain batched KV caching" \
+  --max-tokens 200
+
+# Batch mode: UTF-8 file (BOM stripped), one prompt per line, blank lines ignored
+python generate.py --model-path ./models/Mistral-7B-Instruct-v0.2-mlx \
+  --batch prompts.txt \
   --max-tokens 200
 ```
 
@@ -87,8 +92,39 @@ CI runs three jobs: `test` on macOS ARM / Metal, `test-linux` on Ubuntu CPU, and
 
 The suite covers the causal mask (plain and chunked-prefill variants),
 GQA broadcast vs. repeat reference, KV-cache equivalence with a full
-forward pass, weight-key normalization, and the prefill→decode token
-extraction — without needing a downloaded model.
+forward pass, weight-key normalization, prefill→decode token
+extraction, and a structural smoke test for `benchmark.py` — without
+needing a downloaded model.
+
+## Benchmark
+
+`benchmark.py` measures batched prefill throughput on a tiny synthetic 2-layer,
+4-bit quantized `Transformer` (no downloaded checkpoint required):
+
+```bash
+# Human-readable table (batch sizes 1, 2, 4, 8; seq_len=32)
+python benchmark.py
+
+# Machine-readable JSON (includes generated_at ISO timestamp, config, and results)
+python benchmark.py --json
+```
+
+You can also invoke it programmatically:
+
+```python
+from benchmark import DEFAULT_CONFIG, run_benchmark
+
+results = run_benchmark(DEFAULT_CONFIG, batch_sizes=[1, 2, 4, 8], seq_len=32)
+# [{"batch_size": 1, "seconds": ..., "tokens_per_sec": ...}, ...]
+```
+
+Each row reports wall-clock prefill time (`seconds`) for a `(batch_size, seq_len)`
+forward pass and the corresponding throughput (`tokens_per_sec = batch_size * seq_len / seconds`).
+
+> **Note:** Throughput numbers depend heavily on hardware and MLX backend
+> (Apple Silicon Metal vs. Linux CPU) and are **not** a performance gate. CI
+> runs only a structural smoke test (`tests/test_benchmark.py`) to verify that
+> the benchmark remains importable and produces well-formed output.
 
 ## API Reference
 
@@ -120,11 +156,12 @@ Main model class. See `model.py` for architecture details.
 Build `(1, 1, T, T)` and `(1, 1, T, T + past_len)` attention masks
 respectively (see `model.py`); the latter exists for chunked prefill.
 
-### `load_model(model_path)`
+### `load_model(model_path, verbose=False)`
 
-Loads MLX model, tokenizer, and config. Weight keys with a leading
-`model.` prefix (HF-style checkpoints) are normalized automatically;
-inner occurrences of `model.` in a key are preserved.
+Loads MLX model, tokenizer, and config. Silent by default; pass `verbose=True`
+(or `--verbose` on the CLI) to print loading progress and timing details. Weight
+keys with a leading `model.` prefix (HF-style checkpoints) are normalized
+automatically; inner occurrences of `model.` in a key are preserved.
 
 Accepts either layout:
 
@@ -145,9 +182,22 @@ Yields text deltas token by token. `temperature == 0` is greedy; a value
 above 0 samples from `softmax(logits / temperature)`, so a fixed `--seed`
 reproduces the whole sequence.
 
+### `batched_generate(model, tokenizer, prompts, max_new_tokens, temperature=0.0, verbose=False)`
+
+Generates a `List[str]` of completions for a non-empty list of prompt strings.
+Blank or whitespace-only entries are dropped; an empty list (or all-blank list)
+raises `ValueError`. Each prompt runs through `generate_stream` with its own
+per-row KV cache so rows never share or contaminate cache state.
+
+From the CLI, pass `--batch <file>` instead of `--prompt` (exactly one of
+`--prompt` or `--batch` is required). The batch file is read as UTF-8 with any
+leading BOM stripped, one prompt per line with blank lines ignored. Each result
+is printed under a `--- N: <prompt> ---` header; per-row errors are logged to
+stderr and printed as `(error)` without aborting the rest of the batch.
+
 ## Limitations
 
-- The forward pass and KV cache are batched (`(B, T)` in, per-layer `(B, num_kv_heads, T, head_dim)` caches), but `generate_stream` is single-prompt only; there is no batched generation wrapper yet
+- **Batched decode vs. shared-batched prefill:** `batched_generate` (and CLI `--batch`) currently loops the single-prompt `generate_stream` per row. This guarantees correctness and independent per-row KV caches, but gives no shared-batched-prefill performance win. Shared-batched prefill with per-row left-padding masks and per-row RoPE offsets is the research goal and is not yet implemented (even though `Transformer.__call__` and its KV cache already support `(B, T)` inputs).
 - Requires MLX-compatible models
 
 ## License

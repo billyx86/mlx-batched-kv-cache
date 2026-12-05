@@ -3,12 +3,15 @@ Unit tests for generate.py helpers that are pure enough to test without a
 downloaded model (weight-key normalization, and the prefill->decode slicing
 that generate_stream depends on).
 """
+import json
 import numpy as np
 import pytest
 import mlx.core as mx
+import generate
 from generate import (
     generate_stream,
     greedy_sample,
+    load_model,
     normalize_weight_keys,
     temperature_sample,
 )
@@ -274,3 +277,154 @@ class TestGenerateStream:
         tokenizer = _StubTokenizer(encoded=np.empty((1, 0), dtype=np.int32))
         with pytest.raises(ValueError):
             list(generate_stream(model, tokenizer, "", 3))
+
+
+class _StubLoadedTokenizer:
+    """Minimal tokenizer returned by stubbed AutoTokenizer.from_pretrained."""
+
+    def __init__(self, pad_token=None, eos_token="</s>"):
+        self.pad_token = pad_token
+        self.eos_token = eos_token
+
+
+def _make_tiny_checkpoint(tmp_path, sharded: bool = False):
+    config = {
+        "hidden_size": 128,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 2,
+        "intermediate_size": 256,
+        "rms_norm_eps": 1e-5,
+        "vocab_size": 64,
+        "num_hidden_layers": 1,
+        "quantization": {"group_size": 64, "bits": 4},
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    if sharded:
+        index = {
+            "weight_map": {
+                "a": "weights-00001-of-00002.safetensors",
+                "b": "weights-00002-of-00002.safetensors",
+            }
+        }
+        (tmp_path / "weights.safetensors.index.json").write_text(json.dumps(index))
+        (tmp_path / "weights-00001-of-00002.safetensors").write_bytes(b"")
+        (tmp_path / "weights-00002-of-00002.safetensors").write_bytes(b"")
+    else:
+        (tmp_path / "weights.safetensors").write_bytes(b"")
+    return config
+
+
+class TestLoadModelVerbose:
+    """load_model must be silent by default and print only when verbose=True (#26)."""
+
+    def test_silent_by_default_positional_call(self, tmp_path, monkeypatch, capsys):
+        expected_config = _make_tiny_checkpoint(tmp_path)
+        stub_tok = _StubLoadedTokenizer(pad_token=None, eos_token="</s>")
+        monkeypatch.setattr(
+            generate.AutoTokenizer,
+            "from_pretrained",
+            classmethod(lambda cls, path: stub_tok),
+        )
+        monkeypatch.setattr(generate, "load_weights", lambda paths: {})
+
+        model, tokenizer, config = load_model(str(tmp_path))
+
+        assert capsys.readouterr().out == ""
+        assert model is not None
+        assert tokenizer is stub_tok
+        assert tokenizer.pad_token == "</s>"
+        assert config == expected_config
+
+    def test_silent_by_default_sharded(self, tmp_path, monkeypatch, capsys):
+        _make_tiny_checkpoint(tmp_path, sharded=True)
+        stub_tok = _StubLoadedTokenizer(pad_token="<pad>", eos_token="</s>")
+        monkeypatch.setattr(
+            generate.AutoTokenizer,
+            "from_pretrained",
+            classmethod(lambda cls, path: stub_tok),
+        )
+        monkeypatch.setattr(generate, "load_weights", lambda paths: {})
+
+        load_model(str(tmp_path))
+
+        assert capsys.readouterr().out == ""
+
+    def test_verbose_prints_progress_and_summary(self, tmp_path, monkeypatch, capsys):
+        _make_tiny_checkpoint(tmp_path)
+        stub_tok = _StubLoadedTokenizer(pad_token=None, eos_token="</s>")
+        monkeypatch.setattr(
+            generate.AutoTokenizer,
+            "from_pretrained",
+            classmethod(lambda cls, path: stub_tok),
+        )
+        monkeypatch.setattr(generate, "load_weights", lambda paths: {})
+
+        load_model(str(tmp_path), verbose=True)
+
+        out = capsys.readouterr().out
+        assert "Loading model from" in out
+        assert "Configuration loaded." in out
+        assert "Tokenizer loaded." in out
+        assert "Model structure initialized." in out
+        assert "Loading weights from" in out
+        assert "Weights loaded and applied." in out
+        assert "Set tokenizer pad_token to eos_token." in out
+        assert "Model, tokenizer, and weights loaded in" in out
+
+    def test_verbose_sharded_prints_shard_count(self, tmp_path, monkeypatch, capsys):
+        _make_tiny_checkpoint(tmp_path, sharded=True)
+        stub_tok = _StubLoadedTokenizer(pad_token="<pad>", eos_token="</s>")
+        monkeypatch.setattr(
+            generate.AutoTokenizer,
+            "from_pretrained",
+            classmethod(lambda cls, path: stub_tok),
+        )
+        monkeypatch.setattr(generate, "load_weights", lambda paths: {})
+
+        load_model(str(tmp_path), verbose=True)
+
+        out = capsys.readouterr().out
+        assert "Loading 2 weight shards from" in out
+
+    def test_weight_load_failure_is_silent_by_default(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        _make_tiny_checkpoint(tmp_path)
+        stub_tok = _StubLoadedTokenizer(pad_token="<pad>", eos_token="</s>")
+        monkeypatch.setattr(
+            generate.AutoTokenizer,
+            "from_pretrained",
+            classmethod(lambda cls, path: stub_tok),
+        )
+
+        def _boom(paths):
+            raise OSError("corrupt shard")
+
+        monkeypatch.setattr(generate, "load_weights", _boom)
+
+        with pytest.raises(RuntimeError, match="Weight loading failed"):
+            load_model(str(tmp_path))
+
+        assert capsys.readouterr().out == ""
+
+    def test_weight_load_failure_prints_when_verbose(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        _make_tiny_checkpoint(tmp_path)
+        stub_tok = _StubLoadedTokenizer(pad_token="<pad>", eos_token="</s>")
+        monkeypatch.setattr(
+            generate.AutoTokenizer,
+            "from_pretrained",
+            classmethod(lambda cls, path: stub_tok),
+        )
+
+        def _boom(paths):
+            raise OSError("corrupt shard")
+
+        monkeypatch.setattr(generate, "load_weights", _boom)
+
+        with pytest.raises(RuntimeError, match="Weight loading failed"):
+            load_model(str(tmp_path), verbose=True)
+
+        out = capsys.readouterr().out
+        assert "Error loading weights from" in out
