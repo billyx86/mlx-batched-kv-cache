@@ -4,7 +4,7 @@ import argparse
 import os
 import sys
 import json
-from typing import Tuple, Dict, Generator, List, Optional, Sequence
+from typing import Tuple, Dict, Generator, List, Mapping, Optional, Sequence, Union
 from transformers import AutoTokenizer
 from model import Transformer
 from weights import load_weights, resolve_weights_paths
@@ -348,6 +348,83 @@ def load_prompts_file(path: str) -> List[str]:
     return prompts
 
 
+def dump_batch_output(
+    rows: Sequence[Mapping[str, Optional[str]]],
+    path: Union[str, os.PathLike],
+    format: str = "markdown",
+) -> int:
+    """
+    Write batch generation results to a file in Markdown or JSONL format.
+
+    Pure helper (no model or MLX calls). Creates missing parent directories
+    before writing.
+
+    Args:
+        rows: Sequence of row dicts. Each dict must contain ``"prompt"`` (str)
+            and ``"text"`` (str), and may contain an optional ``"error"``
+            (str or None).
+        path: Destination file path (``str`` or ``os.PathLike``).
+        format: Output format — ``"markdown"`` (default) for a human-readable
+            transcript with ``## <prompt>`` sections and indented text (plus an
+            ``(error)`` line when ``error`` is set), or ``"jsonl"`` for one
+            JSON object per line with ``prompt``, ``text``, and ``error`` keys.
+
+    Returns:
+        int: Number of UTF-8 bytes written to ``path``.
+
+    Raises:
+        ValueError: If ``format`` is not ``"markdown"`` or ``"jsonl"``.
+    """
+    if format not in ("markdown", "jsonl"):
+        raise ValueError(
+            f"Unsupported output format: {format!r} (expected 'markdown' or 'jsonl')"
+        )
+
+    if format == "markdown":
+        sections: List[str] = []
+        for row in rows:
+            prompt = row["prompt"]
+            text = row["text"] or ""
+            error = row.get("error")
+            lines = [f"## {prompt}"]
+            body_lines: List[str] = []
+            if text:
+                body_lines.extend(
+                    f"  {line}" if line else "" for line in text.splitlines()
+                )
+            if error is not None:
+                body_lines.append(f"  (error) {error}" if error else "  (error)")
+            if body_lines:
+                lines.append("")
+                lines.extend(body_lines)
+            sections.append("\n".join(lines))
+        content = ("\n\n".join(sections) + "\n") if sections else ""
+    else:
+        json_lines = [
+            json.dumps(
+                {
+                    "prompt": row["prompt"],
+                    "text": row["text"],
+                    "error": row.get("error"),
+                },
+                ensure_ascii=False,
+            )
+            for row in rows
+        ]
+        content = ("\n".join(json_lines) + "\n") if json_lines else ""
+
+    dest = os.fspath(path)
+    parent = os.path.dirname(dest)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+    encoded = content.encode("utf-8")
+    with open(dest, "wb") as f:
+        f.write(encoded)
+
+    return len(encoded)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Generate text using a pre-trained MLX model with KV caching."
@@ -384,6 +461,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
     parser.add_argument(
+        "--output",
+        type=str,
+        default=None,
+        metavar="FILE",
+        help="Write --batch results to FILE (only valid with --batch).",
+    )
+    parser.add_argument(
+        "--output-format",
+        type=str,
+        choices=["markdown", "jsonl"],
+        default="markdown",
+        help="Format for --output file: markdown (default) or jsonl.",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print model-loading and per-step timing info.",
@@ -394,6 +485,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> None:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    if args.output is not None and args.batch is None:
+        print("Error: --output can only be used with --batch.", file=sys.stderr)
+        sys.exit(1)
 
     mx.random.seed(args.seed)
 
@@ -411,7 +506,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         sys.exit(1)
 
     if args.batch is not None:
-        results: List[str] = []
+        rows: List[Dict[str, Optional[str]]] = []
         for idx, prompt in enumerate(prompts, start=1):
             print(f"--- {idx}: {prompt} ---")
             try:
@@ -423,12 +518,20 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                     temperature=args.temp,
                     verbose=args.verbose,
                 )[0]
-                results.append(text)
+                rows.append({"prompt": prompt, "text": text, "error": None})
                 print(text)
             except Exception as e:
                 print(f"Error generating prompt {idx}: {e}", file=sys.stderr)
-                results.append("")
+                rows.append({"prompt": prompt, "text": "", "error": str(e)})
                 print("(error)")
+        if args.output is not None:
+            try:
+                nbytes = dump_batch_output(rows, args.output, format=args.output_format)
+            except Exception as e:
+                print(f"Error writing batch output: {e}", file=sys.stderr)
+                sys.exit(1)
+            row_label = "row" if len(rows) == 1 else "rows"
+            print(f"Wrote {len(rows)} {row_label} ({nbytes} bytes) to {args.output}")
         return
 
     print(f"\nPrompt: {args.prompt}")

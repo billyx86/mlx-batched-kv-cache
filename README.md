@@ -60,6 +60,42 @@ python generate.py --model-path ./models/Mistral-7B-Instruct-v0.2-mlx \
   --max-tokens 200
 ```
 
+### Writing Batch Output (`--batch` + `--output`)
+
+Pass `--output <file>` with `--batch` to save the batch results to disk while keeping the usual per-prompt stdout output (`--- N: <prompt> ---` headers followed by each completion). Choose the format with `--output-format markdown|jsonl` (default: `markdown`). Missing parent directories are created automatically, and a confirmation line with the row count and byte count is printed when writing finishes. Using `--output` without `--batch` exits with status `1` and an error on stderr.
+
+```bash
+# Write a Markdown transcript (default)
+python generate.py --model-path ./models/Mistral-7B-Instruct-v0.2-mlx \
+  --batch prompts.txt \
+  --output out/transcript.md
+
+# Write one JSON object per line (JSONL)
+python generate.py --model-path ./models/Mistral-7B-Instruct-v0.2-mlx \
+  --batch prompts.txt \
+  --output out/results.jsonl \
+  --output-format jsonl
+```
+
+Example Markdown output (`--output-format markdown`):
+
+```markdown
+## Explain KV caching
+
+  KV caching stores past key and value tensors so each decode step avoids recomputing the prefix.
+
+## (bad prompt)
+
+  (error) Prompt is empty after encoding.
+```
+
+Example JSONL output (`--output-format jsonl`):
+
+```jsonl
+{"prompt": "Explain KV caching", "text": "KV caching stores past key and value tensors so each decode step avoids recomputing the prefix.", "error": null}
+{"prompt": "(bad prompt)", "text": "", "error": "Prompt is empty after encoding."}
+```
+
 ## Project Structure
 
 - `model.py` - Transformer architecture with KV caching
@@ -193,7 +229,16 @@ From the CLI, pass `--batch <file>` instead of `--prompt` (exactly one of
 `--prompt` or `--batch` is required). The batch file is read as UTF-8 with any
 leading BOM stripped, one prompt per line with blank lines ignored. Each result
 is printed under a `--- N: <prompt> ---` header; per-row errors are logged to
-stderr and printed as `(error)` without aborting the rest of the batch.
+stderr and printed as `(error)` without aborting the rest of the batch. Add
+`--output <file>` (and optionally `--output-format markdown|jsonl`) to also save
+the collected rows to disk.
+
+### `dump_batch_output(rows, path, format="markdown")`
+
+Pure helper (no model or MLX calls) that writes batch result dicts
+(`{"prompt": ..., "text": ..., "error": ...}`, with `"error"` optional) to
+`path` in `"markdown"` or `"jsonl"` format, creating parent directories if
+missing and returning the UTF-8 byte count written.
 
 ## Limitations
 
