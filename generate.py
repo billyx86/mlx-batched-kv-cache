@@ -4,7 +4,7 @@ import argparse
 import os
 import sys
 import json
-from typing import Tuple, Dict, Generator, List, Optional, Sequence
+from typing import Tuple, Dict, Generator, List, Mapping, Optional, Sequence, Union
 from transformers import AutoTokenizer
 from model import Transformer
 from weights import load_weights, resolve_weights_paths
@@ -346,6 +346,83 @@ def load_prompts_file(path: str) -> List[str]:
     if not prompts:
         raise ValueError(f"No non-empty prompts found in {path}")
     return prompts
+
+
+def dump_batch_output(
+    rows: Sequence[Mapping[str, Optional[str]]],
+    path: Union[str, os.PathLike],
+    format: str = "markdown",
+) -> int:
+    """
+    Write batch generation results to a file in Markdown or JSONL format.
+
+    Pure helper (no model or MLX calls). Creates missing parent directories
+    before writing.
+
+    Args:
+        rows: Sequence of row dicts. Each dict must contain ``"prompt"`` (str)
+            and ``"text"`` (str), and may contain an optional ``"error"``
+            (str or None).
+        path: Destination file path (``str`` or ``os.PathLike``).
+        format: Output format — ``"markdown"`` (default) for a human-readable
+            transcript with ``## <prompt>`` sections and indented text (plus an
+            ``(error)`` line when ``error`` is set), or ``"jsonl"`` for one
+            JSON object per line with ``prompt``, ``text``, and ``error`` keys.
+
+    Returns:
+        int: Number of UTF-8 bytes written to ``path``.
+
+    Raises:
+        ValueError: If ``format`` is not ``"markdown"`` or ``"jsonl"``.
+    """
+    if format not in ("markdown", "jsonl"):
+        raise ValueError(
+            f"Unsupported output format: {format!r} (expected 'markdown' or 'jsonl')"
+        )
+
+    if format == "markdown":
+        sections: List[str] = []
+        for row in rows:
+            prompt = row["prompt"]
+            text = row["text"] or ""
+            error = row.get("error")
+            lines = [f"## {prompt}"]
+            body_lines: List[str] = []
+            if text:
+                body_lines.extend(
+                    f"  {line}" if line else "" for line in text.splitlines()
+                )
+            if error is not None:
+                body_lines.append(f"  (error) {error}" if error else "  (error)")
+            if body_lines:
+                lines.append("")
+                lines.extend(body_lines)
+            sections.append("\n".join(lines))
+        content = ("\n\n".join(sections) + "\n") if sections else ""
+    else:
+        json_lines = [
+            json.dumps(
+                {
+                    "prompt": row["prompt"],
+                    "text": row["text"],
+                    "error": row.get("error"),
+                },
+                ensure_ascii=False,
+            )
+            for row in rows
+        ]
+        content = ("\n".join(json_lines) + "\n") if json_lines else ""
+
+    dest = os.fspath(path)
+    parent = os.path.dirname(dest)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+    encoded = content.encode("utf-8")
+    with open(dest, "wb") as f:
+        f.write(encoded)
+
+    return len(encoded)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
