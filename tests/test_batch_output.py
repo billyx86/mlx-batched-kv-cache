@@ -2,8 +2,11 @@
 Unit tests for dump_batch_output() and CLI --batch --output support (#31).
 """
 import json
+import subprocess
+import sys
 import pytest
 
+import generate
 from generate import dump_batch_output
 
 
@@ -122,3 +125,187 @@ class TestDumpBatchOutputCommon:
 
         assert len(md_path.read_text(encoding="utf-8").split("## ")) - 1 == 2
         assert len(jsonl_path.read_text(encoding="utf-8").splitlines()) == 2
+
+
+class TestCLIBatchOutput:
+    def test_cli_help_lists_output_flags(self):
+        proc = subprocess.run(
+            [sys.executable, "generate.py", "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0
+        assert "--output" in proc.stdout
+        assert "--output-format" in proc.stdout
+
+    def test_batch_output_markdown_writes_file_and_preserves_stdout(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        batch_file = tmp_path / "prompts.txt"
+        batch_file.write_text("alpha\nbeta\n", encoding="utf-8")
+        out_file = tmp_path / "nested" / "results.md"
+
+        monkeypatch.setattr(
+            generate, "load_model", lambda path, verbose=False: (object(), object(), {})
+        )
+        monkeypatch.setattr(
+            generate,
+            "batched_generate",
+            lambda model, tokenizer, prompts, max_new_tokens, temperature=0.0, verbose=False: [
+                f"reply:{prompts[0]}"
+            ],
+        )
+
+        generate.main(
+            [
+                "--model-path",
+                str(tmp_path),
+                "--batch",
+                str(batch_file),
+                "--output",
+                str(out_file),
+                "--max-tokens",
+                "4",
+            ]
+        )
+
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        assert "--- 1: alpha ---\nreply:alpha\n" in captured.out
+        assert "--- 2: beta ---\nreply:beta\n" in captured.out
+
+        nbytes = out_file.stat().st_size
+        assert f"Wrote 2 rows ({nbytes} bytes) to {out_file}" in captured.out
+        assert out_file.read_text(encoding="utf-8") == (
+            "## alpha\n\n  reply:alpha\n\n## beta\n\n  reply:beta\n"
+        )
+
+    def test_batch_output_jsonl_records_per_row_errors(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        batch_file = tmp_path / "prompts.txt"
+        batch_file.write_text("alpha\nbroken\ngamma\n", encoding="utf-8")
+        out_file = tmp_path / "results.jsonl"
+
+        monkeypatch.setattr(
+            generate, "load_model", lambda path, verbose=False: (object(), object(), {})
+        )
+
+        def _fake_batched_generate(
+            model, tokenizer, prompts, max_new_tokens, temperature=0.0, verbose=False
+        ):
+            if prompts[0] == "broken":
+                raise ValueError("empty prompt encoding")
+            return [f"ok:{prompts[0]}"]
+
+        monkeypatch.setattr(generate, "batched_generate", _fake_batched_generate)
+
+        generate.main(
+            [
+                "--model-path",
+                str(tmp_path),
+                "--batch",
+                str(batch_file),
+                "--output",
+                str(out_file),
+                "--output-format",
+                "jsonl",
+            ]
+        )
+
+        captured = capsys.readouterr()
+        assert "--- 1: alpha ---\nok:alpha\n" in captured.out
+        assert "--- 2: broken ---\n(error)\n" in captured.out
+        assert "--- 3: gamma ---\nok:gamma\n" in captured.out
+        assert "Error generating prompt 2: empty prompt encoding" in captured.err
+
+        nbytes = out_file.stat().st_size
+        assert f"Wrote 3 rows ({nbytes} bytes) to {out_file}" in captured.out
+
+        records = [
+            json.loads(line)
+            for line in out_file.read_text(encoding="utf-8").splitlines()
+        ]
+        assert records == [
+            {"prompt": "alpha", "text": "ok:alpha", "error": None},
+            {"prompt": "broken", "text": "", "error": "empty prompt encoding"},
+            {"prompt": "gamma", "text": "ok:gamma", "error": None},
+        ]
+
+    def test_batch_without_output_leaves_stdout_unchanged(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        batch_file = tmp_path / "prompts.txt"
+        batch_file.write_text("alpha\n", encoding="utf-8")
+
+        monkeypatch.setattr(
+            generate, "load_model", lambda path, verbose=False: (object(), object(), {})
+        )
+        monkeypatch.setattr(
+            generate,
+            "batched_generate",
+            lambda model, tokenizer, prompts, max_new_tokens, temperature=0.0, verbose=False: [
+                "reply:alpha"
+            ],
+        )
+
+        generate.main(["--model-path", str(tmp_path), "--batch", str(batch_file)])
+
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        assert captured.out == "--- 1: alpha ---\nreply:alpha\n"
+
+    def test_output_without_batch_exits_cleanly(self, tmp_path, monkeypatch, capsys):
+        out_file = tmp_path / "should_not_exist.md"
+        called = False
+
+        def _should_not_load(path, verbose=False):
+            nonlocal called
+            called = True
+            return object(), object(), {}
+
+        monkeypatch.setattr(generate, "load_model", _should_not_load)
+
+        with pytest.raises(SystemExit) as exc:
+            generate.main(
+                [
+                    "--model-path",
+                    str(tmp_path),
+                    "--prompt",
+                    "hello",
+                    "--output",
+                    str(out_file),
+                ]
+            )
+
+        assert exc.value.code == 1
+        assert not called
+        assert not out_file.exists()
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "--output" in captured.err
+        assert "--batch" in captured.err
+
+    def test_output_without_batch_subprocess_has_no_traceback(self, tmp_path):
+        out_file = tmp_path / "nope.md"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "generate.py",
+                "--model-path",
+                str(tmp_path),
+                "--prompt",
+                "hello",
+                "--output",
+                str(out_file),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 1
+        assert "Traceback" not in proc.stderr
+        assert "--output" in proc.stderr
+        assert "--batch" in proc.stderr
+        assert not out_file.exists()

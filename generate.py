@@ -461,6 +461,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
     parser.add_argument(
+        "--output",
+        type=str,
+        default=None,
+        metavar="FILE",
+        help="Write --batch results to FILE (only valid with --batch).",
+    )
+    parser.add_argument(
+        "--output-format",
+        type=str,
+        choices=["markdown", "jsonl"],
+        default="markdown",
+        help="Format for --output file: markdown (default) or jsonl.",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print model-loading and per-step timing info.",
@@ -471,6 +485,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> None:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    if args.output is not None and args.batch is None:
+        print("Error: --output can only be used with --batch.", file=sys.stderr)
+        sys.exit(1)
 
     mx.random.seed(args.seed)
 
@@ -488,7 +506,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         sys.exit(1)
 
     if args.batch is not None:
-        results: List[str] = []
+        rows: List[Dict[str, Optional[str]]] = []
         for idx, prompt in enumerate(prompts, start=1):
             print(f"--- {idx}: {prompt} ---")
             try:
@@ -500,12 +518,20 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                     temperature=args.temp,
                     verbose=args.verbose,
                 )[0]
-                results.append(text)
+                rows.append({"prompt": prompt, "text": text, "error": None})
                 print(text)
             except Exception as e:
                 print(f"Error generating prompt {idx}: {e}", file=sys.stderr)
-                results.append("")
+                rows.append({"prompt": prompt, "text": "", "error": str(e)})
                 print("(error)")
+        if args.output is not None:
+            try:
+                nbytes = dump_batch_output(rows, args.output, format=args.output_format)
+            except Exception as e:
+                print(f"Error writing batch output: {e}", file=sys.stderr)
+                sys.exit(1)
+            row_label = "row" if len(rows) == 1 else "rows"
+            print(f"Wrote {len(rows)} {row_label} ({nbytes} bytes) to {args.output}")
         return
 
     print(f"\nPrompt: {args.prompt}")
