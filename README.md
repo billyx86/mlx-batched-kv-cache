@@ -35,6 +35,12 @@ MLX installation:
 pip install mlx
 ```
 
+`requirements.txt` intentionally keeps loose `>=` ranges so users receive
+compatible newer releases. The validated floor matches the exact pins in
+[`requirements-ci.txt`](requirements-ci.txt) (`mlx` 0.32.4, `transformers`
+5.20.0, `safetensors` 0.8.0, `numpy` 2.5.4, and `pytest` 9.1.1), which CI
+installs to gate the test suite.
+
 ## Quick Start
 
 ```python
