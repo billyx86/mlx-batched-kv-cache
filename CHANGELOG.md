@@ -11,10 +11,17 @@ numbers or release dates.
 
 ### Added
 
+- Add unit tests for `list_weights.py` in `tests/test_list_weights.py` covering
+  sorted key listing, empty safetensors files, default path handling, and
+  exit-code-1 error paths (#36).
+- Document `list_weights.py` invocation, stdout format, and exit codes in
+  `README.md` (#38).
 - Add `CHANGELOG.md` in Keep a Changelog format (#34).
 
 ### Changed
 
+- Pin `actions/checkout` (`v4`) and `actions/setup-python` (`v5`) to full-length
+  commit SHAs in `.github/workflows/ci.yml` (#37).
 - Align `requirements.txt` minimum version floors (`mlx>=0.32`,
   `transformers>=5.20`, `safetensors>=0.8.0`, `numpy>=2.5.0`) with the
   validated pins in `requirements-ci.txt` and document the floor in `README.md`

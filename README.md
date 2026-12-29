@@ -111,6 +111,40 @@ Example JSONL output (`--output-format jsonl`):
 - `tests/` - Unit tests (pytest)
 - `benchmark.py` - Quick batch-size throughput benchmark
 
+## Inspecting Weights (`list_weights.py`)
+
+`list_weights.py` prints the sorted tensor names stored in a `.safetensors`
+checkpoint file:
+
+```bash
+# Default path (./models/Mistral-7B-Instruct-v0.2-mlx/weights.safetensors)
+python list_weights.py
+
+# Explicit weights file path
+python list_weights.py path/to/weights.safetensors
+```
+
+Expected stdout format:
+
+```text
+Reading keys from: path/to/weights.safetensors
+
+--- Keys found in weights.safetensors ---
+model.embed_tokens.weight
+model.layers.0.self_attn.q_proj.weight
+--- End of keys ---
+```
+
+If the file contains no tensors, `(No keys found)` is printed between the header
+and footer lines.
+
+Exit codes:
+
+- `0` — keys were read and listed successfully.
+- `1` — failure; prints `Error: Weights file not found at <weights_path>` to
+  stderr when the file is missing, or `Error reading safetensors file: <error>`
+  to stderr on corrupt/unreadable files.
+
 ## Testing
 
 Run the test suite on macOS (Apple Silicon / Metal):
