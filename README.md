@@ -188,11 +188,11 @@ needing a downloaded model.
 # Human-readable table (batch sizes 1, 2, 4, 8; seq_len=32)
 python benchmark.py
 
-# Machine-readable JSON (includes generated_at ISO timestamp, config, and results)
+# Machine-readable JSON (includes generated_at ISO-8601 UTC timestamp, config, and results)
 python benchmark.py --json
 ```
 
-You can also invoke it programmatically:
+You can also invoke it programmatically by importing `run_benchmark`:
 
 ```python
 from benchmark import DEFAULT_CONFIG, run_benchmark
@@ -203,6 +203,53 @@ results = run_benchmark(DEFAULT_CONFIG, batch_sizes=[1, 2, 4, 8], seq_len=32)
 
 Each row reports wall-clock prefill time (`seconds`) for a `(batch_size, seq_len)`
 forward pass and the corresponding throughput (`tokens_per_sec = batch_size * seq_len / seconds`).
+
+Expected human-readable stdout (`python benchmark.py`):
+
+```text
+Batch size benchmark
+========================================
+Batch 1: 0.1000s, 320.00 tokens/s
+Batch 2: 0.1500s, 426.67 tokens/s
+Batch 4: 0.2400s, 533.33 tokens/s
+Batch 8: 0.4100s, 624.39 tokens/s
+```
+
+Expected JSON stdout (`python benchmark.py --json`):
+
+```json
+{
+  "generated_at": "2026-01-01T00:00:00+00:00",
+  "config": {
+    "hidden_size": 256,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "intermediate_size": 512,
+    "rms_norm_eps": 1e-05,
+    "vocab_size": 1000,
+    "num_hidden_layers": 2,
+    "quantization": { "group_size": 64, "bits": 4 }
+  },
+  "results": [
+    { "batch_size": 1, "seconds": 0.1, "tokens_per_sec": 320.0 },
+    { "batch_size": 2, "seconds": 0.15, "tokens_per_sec": 426.67 }
+  ]
+}
+```
+
+JSON payload fields:
+
+- `generated_at` — ISO-8601 UTC timestamp when the output was emitted.
+- `config` — model configuration dictionary used for the run (`DEFAULT_CONFIG`).
+- `results` — list of `{batch_size, seconds, tokens_per_sec}` objects, one per
+  benchmarked batch size.
+
+Exit codes:
+
+- `0` — benchmark completed and printed results successfully.
+- `1` — benchmark failed; prints `Error running benchmark: <error>` to stderr
+  with no partial output on stdout.
+- `2` — invalid CLI arguments (standard `argparse` usage error).
 
 > **Note:** Throughput numbers depend heavily on hardware and MLX backend
 > (Apple Silicon Metal vs. Linux CPU) and are **not** a performance gate. CI
