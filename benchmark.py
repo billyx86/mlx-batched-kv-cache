@@ -4,6 +4,7 @@ Benchmark script for batched KV caching performance.
 """
 import argparse
 import json
+import sys
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
@@ -97,7 +98,7 @@ def benchmark_batch_sizes(as_json: bool = False) -> List[Dict[str, Any]]:
     return results
 
 
-def main(argv: Optional[Sequence[str]] = None) -> None:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Benchmark batched KV-cache prefill throughput."
     )
@@ -107,8 +108,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         help="Print benchmark results as machine-readable JSON.",
     )
     args = parser.parse_args(argv)
-    benchmark_batch_sizes(as_json=args.json)
+    try:
+        benchmark_batch_sizes(as_json=args.json)
+    except Exception as exc:
+        print(f"Error running benchmark: {exc}", file=sys.stderr)
+        sys.exit(1)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

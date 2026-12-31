@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import mlx.core as mx
+import pytest
 
 import benchmark
 from benchmark import DEFAULT_CONFIG, run_benchmark
@@ -106,3 +107,71 @@ class TestBenchmarkCLI:
         )
         assert proc.returncode == 0
         assert "--json" in proc.stdout
+
+    def test_exit_code_zero_on_human_success(self, monkeypatch, capsys):
+        fake_rows = [
+            {"batch_size": 1, "seconds": 0.1, "tokens_per_sec": 320.0},
+        ]
+        monkeypatch.setattr(benchmark, "run_benchmark", lambda *a, **kw: fake_rows)
+
+        rc = benchmark.main([])
+        captured = capsys.readouterr()
+
+        assert rc == 0
+        assert captured.err == ""
+        assert "Batch 1: 0.1000s, 320.00 tokens/s" in captured.out
+
+    def test_exit_code_zero_on_json_success(self, monkeypatch, capsys):
+        fake_rows = [
+            {"batch_size": 1, "seconds": 0.05, "tokens_per_sec": 640.0},
+        ]
+        monkeypatch.setattr(benchmark, "run_benchmark", lambda *a, **kw: fake_rows)
+
+        rc = benchmark.main(["--json"])
+        captured = capsys.readouterr()
+
+        assert rc == 0
+        assert captured.err == ""
+        payload = json.loads(captured.out)
+        assert payload["results"] == fake_rows
+
+    def test_exit_code_one_with_stderr_on_benchmark_failure_human(
+        self, monkeypatch, capsys
+    ):
+        def _boom(*args, **kwargs):
+            raise RuntimeError("synthetic benchmark failure")
+
+        monkeypatch.setattr(benchmark, "run_benchmark", _boom)
+
+        with pytest.raises(SystemExit) as exc:
+            benchmark.main([])
+
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "synthetic benchmark failure" in captured.err
+
+    def test_exit_code_one_with_stderr_on_benchmark_failure_json(
+        self, monkeypatch, capsys
+    ):
+        def _boom(*args, **kwargs):
+            raise RuntimeError("json benchmark failure")
+
+        monkeypatch.setattr(benchmark, "run_benchmark", _boom)
+
+        with pytest.raises(SystemExit) as exc:
+            benchmark.main(["--json"])
+
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "json benchmark failure" in captured.err
+
+    def test_bad_cli_arg_preserves_argparse_exit_code_two(self, capsys):
+        with pytest.raises(SystemExit) as exc:
+            benchmark.main(["--not-a-valid-flag"])
+
+        assert exc.value.code == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err != ""

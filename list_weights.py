@@ -1,15 +1,21 @@
 """List the tensor names stored in a safetensors weights file."""
 import argparse
+from pathlib import Path
 import sys
 
 from safetensors import safe_open
+
+DEFAULT_WEIGHTS_PATH = (
+    Path(__file__).resolve().parent
+    / "models/Mistral-7B-Instruct-v0.2-mlx/weights.safetensors"
+)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="List tensor names in a safetensors file.")
     parser.add_argument(
         "weights_path",
         nargs="?",
-        default="./models/Mistral-7B-Instruct-v0.2-mlx/weights.safetensors",
+        default=str(DEFAULT_WEIGHTS_PATH),
         help="Path to weights.safetensors",
     )
     args = parser.parse_args()
