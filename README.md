@@ -114,20 +114,27 @@ Example JSONL output (`--output-format jsonl`):
 ## Inspecting Weights (`list_weights.py`)
 
 `list_weights.py` prints the sorted tensor names stored in a `.safetensors`
-checkpoint file:
+checkpoint file. When no path is passed, the default path
+(`models/Mistral-7B-Instruct-v0.2-mlx/weights.safetensors`) is resolved
+relative to the script's own directory rather than the current working
+directory, so invoking `list_weights.py` from any CWD works consistently:
 
 ```bash
-# Default path (./models/Mistral-7B-Instruct-v0.2-mlx/weights.safetensors)
+# Default path (<repo>/models/Mistral-7B-Instruct-v0.2-mlx/weights.safetensors)
 python list_weights.py
+
+# Works identically from any working directory
+cd /tmp && python /path/to/mlx-batched-kv-cache/list_weights.py
 
 # Explicit weights file path
 python list_weights.py path/to/weights.safetensors
 ```
 
-Expected stdout format:
+Expected stdout format (when using the default path, `Reading keys from:`
+prints the resolved absolute path):
 
 ```text
-Reading keys from: path/to/weights.safetensors
+Reading keys from: /path/to/mlx-batched-kv-cache/models/Mistral-7B-Instruct-v0.2-mlx/weights.safetensors
 
 --- Keys found in weights.safetensors ---
 model.embed_tokens.weight
